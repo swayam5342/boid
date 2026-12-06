@@ -1,56 +1,173 @@
 package boid
 
 import (
-	"fmt"
 	"image/color"
-	"math/rand"
+	"math"
+	"math/rand/v2"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	ev "github.com/hajimehoshi/ebiten/v2/vector"
 	"github.com/swayam5342/boid/vector"
 )
 
+const trailLen = 10
+
+type Boid struct {
+	position, vel, target vector.Vec2
+	trail                 [trailLen]vector.Vec2 // ring buffer of past positions
+	trailHead, trailCount int
+}
+
 const (
-	ScreenWidth  = 1280
-	ScreenHeight = 720
-	boidCount    = 100
+	moveSpeed                 = 20
+	perceptionRadius          = 100
+	steerForce                = 1
+	alignmentForce            = 0.1
+	cohesionForce             = 0.05
+	separationForce           = 0.3
+	centralizationForce       = 0.3
+	centralizationForceRadius = 200
 )
 
-type Game struct {
-	boids []*Boid
+func NewBoid(x, y float64, tarcen vector.Vec2) *Boid {
+	return &Boid{
+		position: vector.Vec2{X: x, Y: y},
+		vel:      vector.Vec2{X: rand.Float64()*2 - 1, Y: rand.Float64()*2 - 1},
+		target:   tarcen,
+	}
 }
+func (b *Boid) Draw(screen *ebiten.Image) {
+	dir := b.vel.Normalize()
+	if dir.X == 0 && dir.Y == 0 {
+		dir = vector.Vec2{X: 1}
+	}
+	clr := headingColor(dir)
 
-func NewGame() (*Game, error) {
-	g := &Game{
-		boids: make([]*Boid, boidCount),
+	// Fading trail, oldest segment first.
+	for i := 1; i < b.trailCount; i++ {
+		p0 := b.trail[(b.trailHead-b.trailCount+i-1+trailLen)%trailLen]
+		p1 := b.trail[(b.trailHead-b.trailCount+i+trailLen)%trailLen]
+		a := float32(i) / float32(b.trailCount) * 0.5
+		tc := color.RGBA{uint8(float32(clr.R) * a), uint8(float32(clr.G) * a), uint8(float32(clr.B) * a), uint8(255 * a)}
+		ev.StrokeLine(screen, float32(p0.X), float32(p0.Y), float32(p1.X), float32(p1.Y), 2, tc, true)
 	}
 
-	for i := range g.boids {
-		g.boids[i] = NewBoid(
-			rand.Float64()*ScreenWidth,
-			rand.Float64()*ScreenHeight,
-			vector.Vec2{X: ScreenWidth / 2, Y: ScreenHeight / 2},
-		)
-	}
-	return g, nil
+	// Dart shape pointing along velocity.
+	perp := vector.Vec2{X: -dir.Y, Y: dir.X}
+	tip := b.position.Add(dir.Mul(12))
+	left := b.position.Sub(dir.Mul(7)).Add(perp.Mul(6))
+	notch := b.position.Sub(dir.Mul(3))
+	right := b.position.Sub(dir.Mul(7)).Sub(perp.Mul(6))
+
+	var path ev.Path
+	path.MoveTo(float32(tip.X), float32(tip.Y))
+	path.LineTo(float32(left.X), float32(left.Y))
+	path.LineTo(float32(notch.X), float32(notch.Y))
+	path.LineTo(float32(right.X), float32(right.Y))
+	path.Close()
+	op := &ev.DrawPathOptions{AntiAlias: true}
+	op.ColorScale.ScaleWithColor(clr)
+	ev.FillPath(screen, &path, nil, op)
 }
 
-func (g *Game) Update() error {
-	for _, b := range g.boids {
-		b.Update(g.boids)
+// headingColor maps the flight direction to a hue so boids flying together share a colour.
+func headingColor(dir vector.Vec2) color.RGBA {
+	h := (math.Atan2(dir.Y, dir.X) + math.Pi) / (2 * math.Pi) * 6
+	x := 1 - math.Abs(math.Mod(h, 2)-1)
+	var r, g, bl float64
+	switch int(h) % 6 {
+	case 0:
+		r, g = 1, x
+	case 1:
+		r, g = x, 1
+	case 2:
+		g, bl = 1, x
+	case 3:
+		g, bl = x, 1
+	case 4:
+		r, bl = x, 1
+	default:
+		r, bl = 1, x
 	}
-	return nil
+	// Pastel: blend toward white.
+	return color.RGBA{uint8(255 * (0.45 + 0.55*r)), uint8(255 * (0.45 + 0.55*g)), uint8(255 * (0.45 + 0.55*bl)), 0xff}
 }
 
-func (g *Game) Draw(screen *ebiten.Image) {
-	screen.Fill(color.RGBA{255, 245, 228, 0xff})
-	for _, b := range g.boids {
-		b.Draw(screen)
-	}
-	fps := fmt.Sprintf("FPS: %0.2f", ebiten.ActualFPS())
-	ebitenutil.DebugPrint(screen, fps)
+// flock returns b's next velocity from its neighbours, without moving it.
+func (b *Boid) flock(neighbors []*Boid) vector.Vec2 {
+	return b.vel.
+		Add(b.alignment(neighbors)).
+		Add(b.cohesion(neighbors)).
+		Add(b.separation(neighbors)).
+		Add(b.centralization()).
+		Limit(moveSpeed)
 }
 
-func (g *Game) Layout(outsideWidth, outsideHeight int) (screenWidth, screenHeight int) {
-	return ScreenWidth, ScreenHeight
+func (b *Boid) move(vel vector.Vec2) {
+	b.vel = vel
+	b.position = b.position.Add(b.vel)
+
+	b.trail[b.trailHead] = b.position
+	b.trailHead = (b.trailHead + 1) % trailLen
+	b.trailCount = min(b.trailCount+1, trailLen)
+}
+
+func (b *Boid) SetTargetCenter(center vector.Vec2) {
+	b.target = center
+}
+
+func (b *Boid) alignment(boids []*Boid) vector.Vec2 {
+	if len(boids) == 0 {
+		return vector.Vec2{}
+	}
+	var sum vector.Vec2
+	for _, other := range boids {
+		sum = sum.Add(other.vel)
+	}
+	avg := sum.Div(float64(len(boids)))
+	return b.steer(avg.Normalize().Mul(moveSpeed)).Mul(alignmentForce)
+}
+
+func (b *Boid) cohesion(boids []*Boid) vector.Vec2 {
+	if len(boids) == 0 {
+		return vector.Vec2{}
+	}
+	var sum vector.Vec2
+	for _, other := range boids {
+		sum = sum.Add(other.position)
+	}
+	avg := sum.Div(float64(len(boids)))
+	return b.steer(avg.Sub(b.position).Normalize().Mul(moveSpeed)).Mul(cohesionForce)
+}
+
+func (b *Boid) separation(boids []*Boid) vector.Vec2 {
+	const r = perceptionRadius / 2
+	var sum vector.Vec2
+	n := 0
+	for _, other := range boids {
+		d2 := b.position.DistanceSq(other.position)
+		if d2 == 0 || d2 >= r*r { // d2 == 0: overlapping boids have no direction to push; dividing would give NaN
+			continue
+		}
+		// Push away, weighted by 1/distance.
+		sum = sum.Add(b.position.Sub(other.position).Div(d2))
+		n++
+	}
+	if n == 0 {
+		return sum
+	}
+	return b.steer(sum.Normalize().Mul(moveSpeed)).Mul(separationForce)
+}
+
+func (b *Boid) centralization() vector.Vec2 {
+	if b.position.DistanceSq(b.target) < centralizationForceRadius*centralizationForceRadius {
+		return vector.Vec2{}
+	}
+	d := b.target.Sub(b.position).Normalize().Mul(moveSpeed)
+	return b.steer(d).Mul(centralizationForce)
+}
+
+// steer caps the correction at steerForce, so small corrections stay small.
+func (b *Boid) steer(target vector.Vec2) vector.Vec2 {
+	return target.Sub(b.vel).Limit(steerForce)
 }

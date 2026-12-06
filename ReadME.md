@@ -48,7 +48,7 @@ Encourages boids to remain within a designated simulation area.
 │   ├── boid.go
 │   └── game.go
 ├── vector/
-│   └── vector.go
+│   └── vec.go
 └── main.go
 ```
 
@@ -73,16 +73,23 @@ go mod tidy
 go run .
 ```
 
+Hold the left mouse button to lead the flock to the cursor.
+
+### Build the web demo
+
+```bash
+make wasm
+```
+
 ## How It Works
 
 Every frame:
 
-1. Each boid searches for nearby neighbors.
+1. Boids are sorted into a grid so each one only checks nearby cells for neighbors.
 2. Alignment, cohesion, and separation forces are calculated.
-3. Steering forces are combined.
-4. Velocity is updated.
-5. Position is updated.
-6. The simulation is rendered.
+3. Steering forces are combined into a new velocity for every boid.
+4. All boids then move together, so none reacts to a neighbor that already moved this frame.
+5. The simulation is rendered.
 
 Although every boid follows simple local rules, complex flocking behavior emerges naturally from the interactions between agents.
 

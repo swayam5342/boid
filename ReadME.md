@@ -36,8 +36,7 @@
   <img src="./pictures/boid.gif" alt="Boids simulation demo" width="900">
 </p>
 
-> [!NOTE]
-> The gif was recorded before the dart-and-trail graphics. The [live demo](https://github.swayam.li/boid/) shows the current look.
+<p align="center"><a href="https://github.swayam.li/boid/"><b>Try it live in the browser</b></a></p>
 
 <br>
 

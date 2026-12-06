@@ -77,6 +77,19 @@
 
     <script src="wasm_exec.js"></script>
     <script>
+        // Ebiten sizes its framebuffer to the page size x devicePixelRatio and crashes if that is
+        // over the GPU's max texture size (2048 in Firefox with resistFingerprinting). Lower the ratio to fit.
+        // shortcut: sized for the screen, so zooming the page out past 100% can still exceed it.
+        {
+            const gl = document.createElement("canvas").getContext("webgl2") || document.createElement("canvas").getContext("webgl");
+            if (gl) {
+                const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+                const ratio = Math.min(window.devicePixelRatio || 1, maxSize / Math.max(screen.width, screen.height));
+                Object.defineProperty(window, "devicePixelRatio", { get: () => ratio });
+                gl.getExtension("WEBGL_lose_context")?.loseContext();
+            }
+        }
+
         const go = new Go();
         WebAssembly.instantiateStreaming(
             fetch("main.wasm"),

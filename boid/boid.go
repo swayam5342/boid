@@ -43,31 +43,53 @@ func (b *Boid) Draw(screen *ebiten.Image) {
 	}
 	clr := headingColor(dir)
 
-	// Fading trail, oldest segment first.
+	// Fading trail, oldest segment first. No anti-alias: Ebiten's AA paths need a stencil
+	// image up to 4093 px wide, which panics on browsers with a smaller WebGL texture limit (Firefox).
 	for i := 1; i < b.trailCount; i++ {
 		p0 := b.trail[(b.trailHead-b.trailCount+i-1+trailLen)%trailLen]
 		p1 := b.trail[(b.trailHead-b.trailCount+i+trailLen)%trailLen]
 		a := float32(i) / float32(b.trailCount) * 0.5
 		tc := color.RGBA{uint8(float32(clr.R) * a), uint8(float32(clr.G) * a), uint8(float32(clr.B) * a), uint8(255 * a)}
-		ev.StrokeLine(screen, float32(p0.X), float32(p0.Y), float32(p1.X), float32(p1.Y), 2, tc, true)
+		ev.StrokeLine(screen, float32(p0.X), float32(p0.Y), float32(p1.X), float32(p1.Y), 2, tc, false)
 	}
 
-	// Dart shape pointing along velocity.
-	perp := vector.Vec2{X: -dir.Y, Y: dir.X}
-	tip := b.position.Add(dir.Mul(12))
-	left := b.position.Sub(dir.Mul(7)).Add(perp.Mul(6))
-	notch := b.position.Sub(dir.Mul(3))
-	right := b.position.Sub(dir.Mul(7)).Sub(perp.Mul(6))
-
-	var path ev.Path
-	path.MoveTo(float32(tip.X), float32(tip.Y))
-	path.LineTo(float32(left.X), float32(left.Y))
-	path.LineTo(float32(notch.X), float32(notch.Y))
-	path.LineTo(float32(right.X), float32(right.Y))
-	path.Close()
-	op := &ev.DrawPathOptions{AntiAlias: true}
+	// Stamp the pre-drawn dart sprite, rotated along velocity and tinted.
+	sprite := dartSprite()
+	op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
+	op.GeoM.Translate(-dartOriginX*dartScale, -dartOriginY*dartScale)
+	op.GeoM.Scale(1.0/dartScale, 1.0/dartScale)
+	op.GeoM.Rotate(math.Atan2(dir.Y, dir.X))
+	op.GeoM.Translate(b.position.X, b.position.Y)
 	op.ColorScale.ScaleWithColor(clr)
-	ev.FillPath(screen, &path, nil, op)
+	screen.DrawImage(sprite, op)
+}
+
+// The dart points along +X in a 23x16 box; (dartOriginX, dartOriginY) is the boid's position in it.
+const (
+	dartScale   = 2 // drawn at 2x and scaled down for smooth edges
+	dartOriginX = 9
+	dartOriginY = 8
+)
+
+var dartImg *ebiten.Image
+
+// dartSprite draws the white dart once; per-boid tint comes from ColorScale.
+func dartSprite() *ebiten.Image {
+	if dartImg != nil {
+		return dartImg
+	}
+	dartImg = ebiten.NewImage(23*dartScale, 16*dartScale)
+	pt := func(x, y float32) (float32, float32) {
+		return (x + dartOriginX) * dartScale, (y + dartOriginY) * dartScale
+	}
+	var path ev.Path
+	path.MoveTo(pt(12, 0))  // tip
+	path.LineTo(pt(-7, 6))  // left wing
+	path.LineTo(pt(-3, 0))  // notch
+	path.LineTo(pt(-7, -6)) // right wing
+	path.Close()
+	ev.FillPath(dartImg, &path, nil, &ev.DrawPathOptions{AntiAlias: true})
+	return dartImg
 }
 
 // headingColor maps the flight direction to a hue so boids flying together share a colour.
